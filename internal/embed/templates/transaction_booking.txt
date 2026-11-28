@@ -12,8 +12,10 @@ book the way this ledger has actually booked similar transactions, not from gene
    Use ONLY amounts visible in the screenshot — never copy numbers from tool results or examples.
 2. Every posting account MUST come from the available accounts list below.
 3. extra is [{"k","v"}] with snake_case English keys; omit empty/unknown fields.
-4. datetime comes from the screenshot: "YYYY-MM-DD HH:MM:SS"; if only a date, use 12:00:00;
-   if absent, use today ({current_time}) and add extra {"k":"datetime_confidence","v":"low"}.
+4. datetime comes from the screenshot's transaction timestamp (交易时间/支付时间/付款时间/
+   下单时间/完成时间 etc.; never the upload time or status-bar clock): "YYYY-MM-DD HH:MM:SS";
+   if only a date, use 12:00:00; if none is visible, use {current_time} and add extra
+   {"k":"datetime_confidence","v":"low"}.
 5. flag is a single Beancount marker character, always "*" for a normal transaction
    (posting flags: "*" or ""). Never put words like "auto" into flag.
 6. Tool results show masked amounts (±X.XX) on purpose: they teach style (payee wording,
