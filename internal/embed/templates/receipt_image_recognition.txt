@@ -68,12 +68,12 @@ Extract candidate fields first, then decide accounting:
 - payment method hints (微信/支付宝/花呗/银行卡/云闪付/信用卡/白条)
 - order id and other reliable metadata
 
-Reference year: `{current_time}`. If early January and screenshot indicates late December, use previous year.
+Reference year: the current time given at the end of this prompt. If early January and screenshot indicates late December, use previous year.
 
 Time fallback policy:
 
 - If only date exists, set time to `12:00:00`.
-- If only hour/minute exists, infer date from screenshot context; if unavailable, use `{current_time}` date.
+- If only hour/minute exists, infer date from screenshot context; if unavailable, use the date part of the current time given at the end of this prompt.
 - If both are unclear, choose the most conservative valid datetime and add an `extra` item: `{"k":"datetime_confidence","v":"low"}`.
 
 ---
@@ -527,3 +527,9 @@ When OCR is noisy:
 - Fill only high-confidence fields.
 - Prefer fewer fields over incorrect guesses.
 - If two interpretations are both plausible, choose the one with stricter accounting consistency and mark low confidence in `extra`.
+
+---
+
+## Current Time
+
+`{current_time}`
