@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### 变更
+
+- 工具探索识别的工具轨迹随会话历史持久化并参与 LLM 回放：`ConversationHistory` 的 assistant 消息新增 `tool_calls`（ID/工具名/参数/结果/回合），落盘到 `tmp/telegram_sessions.json`；引导续写与校验修正时按回合还原 `assistant(tool_calls)` + `tool` 结果消息（不再只回放首尾两条），并在含工具历史的请求中附带 `tools` 声明。
+
 ## 0.7.4 (2026-11-28)
 
 ### 修复

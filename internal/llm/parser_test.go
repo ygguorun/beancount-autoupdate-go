@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -41,6 +42,115 @@ func TestBuildFailedParseHistory(t *testing.T) {
 	}
 	if len(baseHistory) != 2 {
 		t.Fatalf("input history mutated: %#v", baseHistory)
+	}
+}
+
+func TestBuildMessagesReplaysToolCalls(t *testing.T) {
+	p := &Parser{}
+	history := []beancount.ConversationMessage{
+		{Role: "user", Content: "first prompt", ImageBase64: "aW1n", ImageMIMEType: "image/png"},
+		{
+			Role:    "assistant",
+			Content: `{"payee":"x"}`,
+			ToolCalls: []beancount.ToolCall{
+				{ID: "call_1", Name: "query_ledger", Arguments: `{"keywords":["a"]}`, Result: "r1", Round: 1},
+				{ID: "call_2", Name: "query_ledger", Arguments: `{"keywords":["b"]}`, Result: "r2", Round: 1},
+				{ID: "call_3", Name: "query_ledger", Arguments: `{"keywords":["c"]}`, Result: "r3", Round: 2},
+			},
+		},
+	}
+
+	msgs := p.buildMessages("ignored", "", history, "把金额改成 35", "")
+	raw, err := json.Marshal(msgs)
+	if err != nil {
+		t.Fatalf("marshal messages: %v", err)
+	}
+	var got []map[string]any
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("unmarshal messages: %v", err)
+	}
+
+	wantRoles := []string{"user", "assistant", "tool", "tool", "assistant", "tool", "assistant", "user"}
+	if len(got) != len(wantRoles) {
+		t.Fatalf("unexpected messages length: got %d want %d", len(got), len(wantRoles))
+	}
+	for i, role := range wantRoles {
+		if got[i]["role"] != role {
+			t.Fatalf("message[%d] role: got %v want %v", i, got[i]["role"], role)
+		}
+	}
+
+	calls, ok := got[1]["tool_calls"].([]any)
+	if !ok || len(calls) != 2 {
+		t.Fatalf("round 1 tool_calls not replayed: %v", got[1]["tool_calls"])
+	}
+	firstCall := calls[0].(map[string]any)
+	if firstCall["id"] != "call_1" {
+		t.Fatalf("unexpected first tool call: %v", firstCall)
+	}
+	fn := firstCall["function"].(map[string]any)
+	if fn["name"] != "query_ledger" || fn["arguments"] != `{"keywords":["a"]}` {
+		t.Fatalf("unexpected tool function: %v", fn)
+	}
+	if got[2]["tool_call_id"] != "call_1" || got[2]["content"] != "r1" {
+		t.Fatalf("unexpected tool result message: %v", got[2])
+	}
+	round2Calls, ok := got[4]["tool_calls"].([]any)
+	if !ok || len(round2Calls) != 1 || round2Calls[0].(map[string]any)["id"] != "call_3" {
+		t.Fatalf("round 2 tool_calls not replayed: %v", got[4]["tool_calls"])
+	}
+	if got[6]["content"] != `{"payee":"x"}` {
+		t.Fatalf("final assistant content lost: %v", got[6])
+	}
+	if got[7]["content"] != "补充信息：把金额改成 35" {
+		t.Fatalf("guidance not appended: %v", got[7])
+	}
+}
+
+func TestWithToolTrace(t *testing.T) {
+	trace := []beancount.ToolCall{{ID: "call_1", Name: "query_ledger", Arguments: "{}", Result: "ok", Round: 1}}
+
+	t.Run("attaches to last assistant", func(t *testing.T) {
+		history := []beancount.ConversationMessage{
+			{Role: "user", Content: "prompt"},
+			{Role: "assistant", Content: "{}"},
+		}
+		got := withToolTrace(history, trace)
+		if len(got) != 2 {
+			t.Fatalf("unexpected history length: %d", len(got))
+		}
+		if len(got[0].ToolCalls) != 0 || len(got[1].ToolCalls) != 1 || got[1].ToolCalls[0].ID != "call_1" {
+			t.Fatalf("unexpected trace attach: %#v", got)
+		}
+	})
+
+	t.Run("skips trailing user failure hint", func(t *testing.T) {
+		history := []beancount.ConversationMessage{
+			{Role: "user", Content: "prompt"},
+			{Role: "assistant", Content: "bad"},
+			{Role: "user", Content: "无法解析"},
+		}
+		got := withToolTrace(history, trace)
+		if len(got[1].ToolCalls) != 1 || len(got[2].ToolCalls) != 0 {
+			t.Fatalf("trace attached to wrong message: %#v", got)
+		}
+	})
+
+	t.Run("empty trace leaves history unchanged", func(t *testing.T) {
+		history := []beancount.ConversationMessage{{Role: "assistant", Content: "{}"}}
+		got := withToolTrace(history, nil)
+		if len(got[0].ToolCalls) != 0 {
+			t.Fatalf("unexpected tool calls: %#v", got)
+		}
+	})
+}
+
+func TestHistoryHasToolCalls(t *testing.T) {
+	if historyHasToolCalls([]beancount.ConversationMessage{{Role: "assistant", Content: "{}"}}) {
+		t.Fatal("expected false without tool calls")
+	}
+	if !historyHasToolCalls([]beancount.ConversationMessage{{Role: "assistant", ToolCalls: []beancount.ToolCall{{ID: "c1"}}}}) {
+		t.Fatal("expected true with tool calls")
 	}
 }
 

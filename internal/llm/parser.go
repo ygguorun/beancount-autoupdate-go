@@ -350,6 +350,9 @@ func (p *Parser) buildMessages(prompt, base64Image string, history []beancount.C
 				messages = append(messages, openai.UserMessage(content))
 			}
 		case "assistant":
+			if len(msg.ToolCalls) > 0 {
+				messages = append(messages, buildToolReplayMessages(msg.ToolCalls)...)
+			}
 			messages = append(messages, openai.AssistantMessage(msg.Content))
 		}
 	}
@@ -360,6 +363,49 @@ func (p *Parser) buildMessages(prompt, base64Image string, history []beancount.C
 	}
 
 	return messages
+}
+
+// buildToolReplayMessages 将 assistant 消息上记录的工具轨迹按回合展开为
+// assistant(tool_calls) + tool 结果消息，用于引导续写/校验修正时回放工具轮。
+func buildToolReplayMessages(trace []beancount.ToolCall) []openai.ChatCompletionMessageParamUnion {
+	var messages []openai.ChatCompletionMessageParamUnion
+	for start := 0; start < len(trace); {
+		round := trace[start].Round
+		end := start + 1
+		for end < len(trace) && trace[end].Round == round {
+			end++
+		}
+		batch := trace[start:end]
+
+		am := openai.ChatCompletionAssistantMessageParam{}
+		for _, tc := range batch {
+			am.ToolCalls = append(am.ToolCalls, openai.ChatCompletionMessageToolCallUnionParam{
+				OfFunction: &openai.ChatCompletionMessageFunctionToolCallParam{
+					ID: tc.ID,
+					Function: openai.ChatCompletionMessageFunctionToolCallFunctionParam{
+						Name:      tc.Name,
+						Arguments: tc.Arguments,
+					},
+				},
+			})
+		}
+		messages = append(messages, openai.ChatCompletionMessageParamUnion{OfAssistant: &am})
+		for _, tc := range batch {
+			messages = append(messages, openai.ToolMessage(tc.Result, tc.ID))
+		}
+		start = end
+	}
+	return messages
+}
+
+// historyHasToolCalls 报告对话历史中是否包含工具轨迹。
+func historyHasToolCalls(history []beancount.ConversationMessage) bool {
+	for _, msg := range history {
+		if len(msg.ToolCalls) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 type parserRequestPayload struct {
@@ -495,13 +541,18 @@ func (p *Parser) callChatCompletion(
 	defer cancel()
 	t0 := time.Now()
 
-	completion, err := p.client.Chat.Completions.New(ctx, openai.ChatCompletionNewParams{
+	params := openai.ChatCompletionNewParams{
 		Model:    p.model,
 		Messages: messages,
 		ResponseFormat: openai.ChatCompletionNewParamsResponseFormatUnion{
 			OfJSONObject: &openai.ResponseFormatJSONObjectParam{},
 		},
-	})
+	}
+	// 回放历史中的工具轮时必须附带 tools 声明，部分网关会拒绝"有 tool 消息但无 tools 参数"的请求
+	if historyHasToolCalls(history) {
+		params.Tools = []openai.ChatCompletionToolUnionParam{queryLedgerToolSpec()}
+	}
+	completion, err := p.client.Chat.Completions.New(ctx, params)
 	if err != nil {
 		return nil, history, fmt.Errorf("API call failed: %w", err)
 	}

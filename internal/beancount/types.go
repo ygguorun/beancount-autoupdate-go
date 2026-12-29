@@ -34,10 +34,20 @@ type TransactionData struct {
 
 // ConversationMessage 对话消息（用于 LLM 对话历史）
 type ConversationMessage struct {
-	Role          string `json:"role"`         // "user" 或 "assistant"
-	Content       string `json:"content"`      // 消息内容（文本）
-	ImageBase64   string `json:"image_base64"` // 图片的 base64 编码（仅首次用户消息有）
-	ImageMIMEType string `json:"image_mime_type,omitempty"`
+	Role          string     `json:"role"`         // "user" 或 "assistant"
+	Content       string     `json:"content"`      // 消息内容（文本）
+	ImageBase64   string     `json:"image_base64"` // 图片的 base64 编码（仅首次用户消息有）
+	ImageMIMEType string     `json:"image_mime_type,omitempty"`
+	ToolCalls     []ToolCall `json:"tool_calls,omitempty"` // assistant 最终消息携带本轮工具轨迹（引导续写时按回合回放）
+}
+
+// ToolCall 一次工具调用的记录（含回填结果），挂在 assistant 消息上随会话持久化
+type ToolCall struct {
+	ID        string `json:"id,omitempty"`
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
+	Result    string `json:"result"`
+	Round     int    `json:"round,omitempty"` // 所属工具回合，回放时按回合重建 assistant(tool_calls)
 }
 
 // PendingTransaction 待确认的交易

@@ -107,9 +107,9 @@ func queryLedgerToolSpec() openai.ChatCompletionToolUnionParam {
 // RecognizeWithTools 单会话工具探索识别（首轮）：记账提示词+图片一次发出，
 // 模型自主调用 query_ledger 检索账本历史（≤maxRounds 回合）后输出最终交易 JSON。
 //
-// 返回 history = [user(提示词+图), assistant(最终JSON)]——工具轨迹（assistant
-// tool_calls / tool 结果 / 驳回与纠错消息）只存在于循环局部，引导续写
-// （ContinueWithTools）回放该稳定前缀，不重放工具轮。
+// 返回 history = [user(提示词+图), assistant(最终JSON)]，工具轨迹记录在该
+// assistant 消息的 ToolCalls 字段上；引导续写（ContinueWithTools）回放稳定前缀时
+// 按回合还原工具轮（assistant tool_calls + tool 结果），不重新执行工具。
 func (p *Parser) RecognizeWithTools(
 	imagePath string,
 	bookingPrompt string,
@@ -127,7 +127,7 @@ func (p *Parser) RecognizeWithTools(
 	return p.runToolLoop(msgs, nil, bookingPrompt, base64Image, imageMIMEType, exec, maxRounds, true)
 }
 
-// ContinueWithTools 引导续写轮：回放既有稳定前缀（含图片，不重发），追加用户引导，
+// ContinueWithTools 引导续写轮：回放既有稳定前缀（含图片与工具轮，不重发），追加用户引导，
 // 继续带工具探索。nudge 关闭——用户引导文本本身即权威修正指令，不再强制模型先查询；
 // 需要参考历史时模型可自行调用 query_ledger（预算 MaxContinueRounds）。
 func (p *Parser) ContinueWithTools(
@@ -162,17 +162,19 @@ func (p *Parser) runToolLoop(
 		return nil, hist, fmt.Errorf("tools 探索循环目前仅支持 chat 协议（responses 未实现）")
 	}
 	rounds, queried, nudged, echoed := 0, false, false, false
+	batch := 0 // 每次 assistant(tool_calls) 消息的唯一回合号，用于回放分组
+	var trace []beancount.ToolCall
 
 	failParse := func(content string, parseErr error) (*beancount.TransactionData, []beancount.ConversationMessage, error) {
-		return nil, p.buildFailedParseHistory(hist, userPrompt, imageBase64, imageMIMEType, content, parseErr),
-			fmt.Errorf("failed to parse response: %w", parseErr)
+		history := p.buildFailedParseHistory(hist, userPrompt, imageBase64, imageMIMEType, content, parseErr)
+		return nil, withToolTrace(history, trace), fmt.Errorf("failed to parse response: %w", parseErr)
 	}
 	done := func(content string) (*beancount.TransactionData, []beancount.ConversationMessage, error) {
 		txn, parseErr := p.parseResponse(content)
 		if parseErr != nil {
 			return failParse(content, parseErr)
 		}
-		return txn, p.updateHistory(hist, userPrompt, imageBase64, imageMIMEType, content), nil
+		return txn, withToolTrace(p.updateHistory(hist, userPrompt, imageBase64, imageMIMEType, content), trace), nil
 	}
 
 	for {
@@ -184,11 +186,19 @@ func (p *Parser) runToolLoop(
 
 		if len(toolCalls) > 0 {
 			rounds++
+			batch++
 			queried = true
 			msgs = append(msgs, assistantToolCallsMessage(content, toolCalls))
 			for _, call := range toolCalls {
 				logger.Debugf("工具调用[%s] 参数: %s", call.Function.Name, call.Function.Arguments)
 				result := exec(call.Function.Name, call.Function.Arguments)
+				trace = append(trace, beancount.ToolCall{
+					ID:        call.ID,
+					Name:      call.Function.Name,
+					Arguments: call.Function.Arguments,
+					Result:    result,
+					Round:     batch,
+				})
 				logger.Debugf("工具回填[%s](%d 字节): %s", call.Function.Name, len(result), result)
 				msgs = append(msgs, openai.ToolMessage(result, call.ID))
 			}
@@ -233,9 +243,18 @@ func (p *Parser) runToolLoop(
 		logger.Debugf("识别/收敛轮%d LLM 输出: %s", attempt, content)
 		if len(calls) > 0 {
 			// 模型仍在探索：回填本轮结果，最后一次坚持要最终输出
+			batch++
 			msgs = append(msgs, assistantToolCallsMessage(content, calls))
 			for _, c := range calls {
-				msgs = append(msgs, openai.ToolMessage(exec(c.Function.Name, c.Function.Arguments), c.ID))
+				result := exec(c.Function.Name, c.Function.Arguments)
+				trace = append(trace, beancount.ToolCall{
+					ID:        c.ID,
+					Name:      c.Function.Name,
+					Arguments: c.Function.Arguments,
+					Result:    result,
+					Round:     batch,
+				})
+				msgs = append(msgs, openai.ToolMessage(result, c.ID))
 			}
 			continue
 		}
@@ -280,6 +299,21 @@ func (p *Parser) callBookingRound(
 		return "", nil, fmt.Errorf("empty response from LLM")
 	}
 	return content, calls, nil
+}
+
+// withToolTrace 将本轮工具轨迹挂到最后一条 assistant 消息上，随会话历史持久化；
+// 引导续写/校验修正回放该历史时由 buildMessages 按回合还原工具轮。
+func withToolTrace(history []beancount.ConversationMessage, trace []beancount.ToolCall) []beancount.ConversationMessage {
+	if len(trace) == 0 || len(history) == 0 {
+		return history
+	}
+	for i := len(history) - 1; i >= 0; i-- {
+		if history[i].Role == "assistant" {
+			history[i].ToolCalls = append(history[i].ToolCalls, trace...)
+			break
+		}
+	}
+	return history
 }
 
 // assistantToolCallsMessage 回放模型的 assistant tool_calls 消息（OpenAI 协议要求

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"beancount-autoupdate/internal/beancount"
@@ -24,7 +25,13 @@ func TestPersistAndLoadSessionState(t *testing.T) {
 			OriginalTempFilePath: "/tmp/receipt_1.jpg",
 			ConversationHistory: []beancount.ConversationMessage{
 				{Role: "user", Content: "first prompt", ImageBase64: "aGVsbG8="},
-				{Role: "assistant", Content: `{"datetime":"2026-04-06 09:30:00"}`},
+				{
+					Role:    "assistant",
+					Content: `{"datetime":"2026-04-06 09:30:00"}`,
+					ToolCalls: []beancount.ToolCall{
+						{ID: "call_1", Name: "query_ledger", Arguments: `{"keywords":["test"]}`, Result: "matched: none", Round: 1},
+					},
+				},
 			},
 		},
 	}
@@ -54,6 +61,17 @@ func TestPersistAndLoadSessionState(t *testing.T) {
 	}
 	if tx.ConversationHistory[0].ImageBase64 != "aGVsbG8=" {
 		t.Fatalf("image base64 not restored: %+v", tx.ConversationHistory[0])
+	}
+	toolCalls := tx.ConversationHistory[1].ToolCalls
+	if len(toolCalls) != 1 || toolCalls[0].Name != "query_ledger" || toolCalls[0].Result != "matched: none" || toolCalls[0].Round != 1 {
+		t.Fatalf("tool calls not restored: %+v", toolCalls)
+	}
+	payload, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatalf("read persisted state: %v", err)
+	}
+	if !strings.Contains(string(payload), `"tool_calls"`) {
+		t.Fatalf("persisted state missing tool_calls: %s", payload)
 	}
 
 	if restored.waitingForInput[1001]["tx_1"] != "guidance" {
